@@ -19,9 +19,12 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
@@ -494,10 +497,37 @@ function childEnv(extra: Record<string, string>): Record<string, string> {
   return { ...env, ...extra }
 }
 
+/**
+ * The API resolves plugins from `crowi.config.json` relative to its working
+ * directory (the writable app data dir). Without a local `node_modules`,
+ * Bun falls back to its global install cache / registry, which can hang on a
+ * clean machine. Link the packaged runtime modules into the data dir.
+ */
+function ensurePluginModulesLink(): void {
+  const link = join(DATA, 'node_modules')
+  if (existsSync(link)) return
+  try {
+    lstatSync(link)
+    unlinkSync(link)
+  } catch {
+    // Missing, or a real directory that we must not replace.
+  }
+  try {
+    symlinkSync(
+      join(RUNTIME, 'api', 'node_modules'),
+      link,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
+  } catch (error) {
+    console.warn(`[crowi] could not link runtime node_modules: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 function startApi(port: number, config: Config, redisUrl: string | null): ChildProcess {
   // The API resolves `crowi.config.json` from its working directory. Keep
   // that directory inside the writable app data (storage defaults to
   // ./uploads there) and refresh the plugin list from the package.
+  ensurePluginModulesLink()
   copyFileSync(join(RUNTIME, 'api', 'crowi.config.json'), join(DATA, 'crowi.config.json'))
   const env = childEnv({
     PORT: String(port),

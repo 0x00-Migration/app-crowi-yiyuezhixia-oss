@@ -43,6 +43,9 @@ tag/提交为准。
      MongoDB 地址）；密钥重启后保持不变，已建管理员不会因重启失效。
    - MongoDB 不可达时返回中文设置页（可修改 MongoDB 地址并重试），后台每 5 秒自动重试，
      不会崩溃。
+   - 在应用数据目录建立 `node_modules` 链接到随包 `runtime/api/node_modules`：API 按工作目录
+     解析 `crowi.config.json` 里的插件；没有这个链接时 Bun 会回退到全局缓存/联网安装，
+     干净机器上可能卡住。
    - 代理层剥掉 `/api` 前缀再转给 API：Bun 的 `Request` 不能用带流式 body 的 `Request` 重新构造，
      上游 `stripApiPrefix()` 的 `new Request(url, request)` 会让所有非 GET 请求变成空 500。
      在代理层剥前缀后，上游函数看到的是无前缀路径，直接原样返回请求。
