@@ -19,7 +19,7 @@ const browser = await launch()
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
 await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 180_000 })
 await page.waitForFunction(
-  () => document.body.innerText.includes('MongoDB 未连接'),
+  () => (document.body?.innerText || '').includes('MongoDB 未连接'),
   undefined,
   { timeout: 180_000 },
 )
@@ -34,7 +34,7 @@ if (process.env.CROWI_START_MONGO === '1') {
   const started = spawnSync('docker', ['start', 'crowi-mongodb'], { encoding: 'utf8' })
   if (started.status !== 0) throw new Error(`docker start failed: ${started.stderr}`)
   await page.waitForFunction(
-    () => location.pathname !== '/' || !document.body.innerText.includes('MongoDB 未连接'),
+    () => location.pathname !== '/' || !(document.body?.innerText || '').includes('MongoDB 未连接'),
     undefined,
     { timeout: 300_000 },
   )
