@@ -14,9 +14,9 @@ concurrency:
 
 env:
   # 1.2.2/1.2.3 的 Linux runtime archive ships the binary as `acdev` while
-  # install.sh expects `acde`, so the official installer cannot finish on
-  # ubuntu-24.04. 2.0.7 keeps contract level 1 and ships the correct layout.
-  ACDEV_VERSION: 2.0.7
+  # install.sh expects `acde`. 2.0.x forbids `node:http` in app backends, so
+  # stay on 1.2.3 and correct only the archive's binary name below.
+  ACDEV_VERSION: 1.2.3
 
 jobs:
   check:
@@ -29,8 +29,12 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Install acdev
         run: |
-          curl -fsSL https://pkgs.dopame.ai/acdev/install.sh | sh -s -- --version "$ACDEV_VERSION" --no-modify-path
+          curl -fsSL https://pkgs.dopame.ai/acdev/install.sh -o /tmp/acdev-install.sh
+          sed -i 's|\[ -f "$stage/runtime/acde" \]|[ -f "$stage/runtime/acdev" ]|' /tmp/acdev-install.sh
+          sed -i 's|mv "$stage/runtime/acde"|mv "$stage/runtime/acdev"|' /tmp/acdev-install.sh
+          sh /tmp/acdev-install.sh --version "$ACDEV_VERSION" --no-modify-path
           echo "$HOME/.acdev/bin" >> "$GITHUB_PATH"
+          echo "ACDEV_RUNTIME=$HOME/.acdev/versions/$ACDEV_VERSION/libexec/acde" >> "$GITHUB_ENV"
       - name: Install acde runtime libraries
         run: |
           sudo apt-get update
