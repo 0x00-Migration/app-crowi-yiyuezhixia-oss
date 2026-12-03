@@ -1,0 +1,3 @@
+{
+  "/(auth)/user/[username]/recent-create/page": "app/(auth)/user/[username]/recent-create/page.js"
+}

@@ -1,0 +1,140 @@
+diff --git a/packages/web/package.json b/packages/web/package.json
+index ff96d2a..1180231 100644
+--- a/packages/web/package.json
++++ b/packages/web/package.json
+@@ -52,6 +52,7 @@
+   "devDependencies": {
+     "@crowi/tsconfig": "workspace:*",
+     "@eslint-react/eslint-plugin": "catalog:",
++    "@inlang/plugin-message-format": "4.4.0",
+     "@next/eslint-plugin-next": "catalog:",
+     "@tailwindcss/postcss": "^4",
+     "@testing-library/dom": "^10.4.1",
+diff --git a/packages/web/project.inlang/settings.json b/packages/web/project.inlang/settings.json
+index 6119d88..e7d0c4b 100644
+--- a/packages/web/project.inlang/settings.json
++++ b/packages/web/project.inlang/settings.json
+@@ -3,7 +3,7 @@
+   "baseLocale": "ja",
+   "locales": ["ja", "en"],
+   "modules": [
+-    "https://cdn.jsdelivr.net/npm/@inlang/plugin-message-format@4.4.0/dist/index.js"
++    "./node_modules/@inlang/plugin-message-format/dist/index.js"
+   ],
+   "plugin.inlang.messageFormat": {
+     "pathPattern": "./messages/{locale}.json"
+diff --git a/packages/web/scripts/paraglide-compile.mjs b/packages/web/scripts/paraglide-compile.mjs
+index e5aa28e..9215617 100644
+--- a/packages/web/scripts/paraglide-compile.mjs
++++ b/packages/web/scripts/paraglide-compile.mjs
+@@ -349,11 +349,11 @@ export function readStamp(stampPath) {
+  * @param {{ webDir: string, stagingDir: string }} args
+  */
+ export function compileToStaging({ webDir, stagingDir }) {
+-  const bin = path.join(webDir, 'node_modules', '.bin', 'paraglide-js')
++  const bin = path.join(webDir, 'node_modules', '@inlang', 'paraglide-js', 'bin', 'run.js')
+   const projectDir = path.join(webDir, PROJECT_DIR_NAME)
+   const args = ['compile', '--project', projectDir, '--outdir', stagingDir, ...COMPILE_STRATEGY_ARGS]
+   try {
+-    execFileSync(bin, args, { cwd: webDir, stdio: 'pipe', encoding: 'utf8' })
++    execFileSync(process.execPath, [bin, ...args], { cwd: webDir, stdio: 'pipe', encoding: 'utf8' })
+   } catch (err) {
+     const stdout = err.stdout ?? ''
+     const stderr = err.stderr ?? ''
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index 7b6e53b..6068247 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -272,6 +272,30 @@ importers:
+         specifier: ^8.1.6
+         version: 8.3.4(@types/node@24.12.4)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.3)(yaml@2.9.0)
+ 
++  apps/runtime-min:
++    dependencies:
++      '@crowi/api':
++        specifier: workspace:^
++        version: link:../../packages/api
++      '@crowi/plugin-mail-smtp':
++        specifier: workspace:^
++        version: link:../../packages/plugin-mail-smtp
++      '@crowi/plugin-renderer-crowi-legacy':
++        specifier: workspace:^
++        version: link:../../packages/plugin-renderer-crowi-legacy
++      '@crowi/plugin-renderer-katex':
++        specifier: workspace:^
++        version: link:../../packages/plugin-renderer-katex
++      '@crowi/plugin-renderer-mermaid':
++        specifier: workspace:^
++        version: link:../../packages/plugin-renderer-mermaid
++      '@crowi/plugin-search-mongo':
++        specifier: workspace:^
++        version: link:../../packages/plugin-search-mongo
++      '@crowi/plugin-storage-local':
++        specifier: workspace:^
++        version: link:../../packages/plugin-storage-local
++
+   packages/admin-cli:
+     dependencies:
+       '@crowi/api':
+@@ -1465,6 +1489,9 @@ importers:
+       '@eslint-react/eslint-plugin':
+         specifier: 'catalog:'
+         version: 5.26.0(eslint@10.12.0(jiti@2.7.0))(typescript@6.0.3)
++      '@inlang/plugin-message-format':
++        specifier: 4.4.0
++        version: 4.4.0
+       '@next/eslint-plugin-next':
+         specifier: 'catalog:'
+         version: 16.4.5(eslint@10.12.0(jiti@2.7.0))
+@@ -2979,6 +3006,9 @@ packages:
+       typescript:
+         optional: true
+ 
++  '@inlang/plugin-message-format@4.4.0':
++    resolution: {integrity: sha512-n4aXt6XVg5kxhKoLAhi9nMgZtCA9iS0QOaXte56VqxWHcfj9O4c4gOkyVQZH7H9D8h7OZufCrO1sZGYOypPwEA==}
++
+   '@inlang/recommend-sherlock@0.2.1':
+     resolution: {integrity: sha512-ckv8HvHy/iTqaVAEKrr+gnl+p3XFNwe5D2+6w6wJk2ORV2XkcRkKOJ/XsTUJbPSiyi4PI+p+T3bqbmNx/rDUlg==}
+ 
+@@ -4826,9 +4856,6 @@ packages:
+   '@smithy/core@3.37.0':
+     resolution: {integrity: sha512-97imTcCyiPd8k0e9+ts/Sp0W65Dn9Ti357J7M09Ov4tI8Q1JDJVFSoAJtjEVKqfHEr3Pdo2jfolqKCaaiszH0g==}
+     engines: {node: '>=18.0.0'}
+-    deprecated: |-
+-      Deprecated due to a bug in custom logger data redaction. Upgrade to the latest version. If you used a custom logger with this
+-        version, review your logs and rotate any credentials or other secrets. See https://github.com/aws/aws-sdk-js-v3/issues/8393.
+ 
+   '@smithy/credential-provider-imds@4.4.1':
+     resolution: {integrity: sha512-TSAF5NHgxEsllbErYWbK8aLnl5L601NGc5VYJlSPsKnf3YlkhdoBN+geGcaU00oiw2OK3QO5LA3QNXiiWhCidQ==}
+@@ -7066,6 +7093,11 @@ packages:
+   flat-cache@6.1.23:
+     resolution: {integrity: sha512-f++BY9pTk+983xK1FLzlLpmM0i0z+jHmx3QESGkURMXujQZz1k5wzwX6hjnQ8goaD0B+sYnDK1yZ6MTyZfUaqA==}
+ 
++  flat@6.0.1:
++    resolution: {integrity: sha512-/3FfIa8mbrg3xE7+wAhWeV+bd7L2Mof+xtZb5dRDKZ+wDvYJK4WDYeIOuOhre5Yv5aQObZrlbRmk3RTSiuQBtw==}
++    engines: {node: '>=18'}
++    hasBin: true
++
+   flatted@3.4.2:
+     resolution: {integrity: sha512-PjDse7RzhcPkIJwy5t7KPWQSZ9cAbzQXcafsetQoD7sOJRQlGikNbx7yZp2OotDnJyrDcbyRq3Ttb18iYOqkxA==}
+ 
+@@ -12420,6 +12452,10 @@ snapshots:
+     transitivePeerDependencies:
+       - babel-plugin-macros
+ 
++  '@inlang/plugin-message-format@4.4.0':
++    dependencies:
++      flat: 6.0.1
++
+   '@inlang/recommend-sherlock@0.2.1':
+     dependencies:
+       comment-json: 4.6.2
+@@ -16809,6 +16845,8 @@ snapshots:
+       flatted: 3.4.2
+       hookified: 1.15.1
+ 
++  flat@6.0.1: {}
++
+   flatted@3.4.2: {}
+ 
+   follow-redirects@1.16.2(debug@4.4.3):

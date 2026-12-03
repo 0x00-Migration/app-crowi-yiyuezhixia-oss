@@ -1,0 +1,3 @@
+{
+  "/(admin)/admin/search/page": "app/(admin)/admin/search/page.js"
+}

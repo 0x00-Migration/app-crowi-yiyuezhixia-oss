@@ -1,2 +1,6 @@
-node_modules/
-.acde/
+/node_modules/
+/.acde/
+/.acde-diag/
+/.acde-diag.next/
+/.crowi-data/
+/.acde-sdk/node_modules/

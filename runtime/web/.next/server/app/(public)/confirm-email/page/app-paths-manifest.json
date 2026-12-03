@@ -1,0 +1,3 @@
+{
+  "/(public)/confirm-email/page": "app/(public)/confirm-email/page.js"
+}

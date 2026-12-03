@@ -1,0 +1,39 @@
+diff --git a/apps/runtime-min/crowi.config.json b/apps/runtime-min/crowi.config.json
+new file mode 100644
+index 0000000..b61be17
+--- /dev/null
++++ b/apps/runtime-min/crowi.config.json
+@@ -0,0 +1,12 @@
++{
++  "plugins": [
++    "@crowi/plugin-storage-local",
++    "@crowi/plugin-search-mongo",
++    "@crowi/plugin-renderer-katex",
++    "@crowi/plugin-renderer-mermaid",
++    "@crowi/plugin-renderer-crowi-legacy",
++    "@crowi/plugin-mail-smtp"
++  ],
++  "storage": { "driver": "local" },
++  "search": { "driver": "mongo" }
++}
+diff --git a/apps/runtime-min/package.json b/apps/runtime-min/package.json
+new file mode 100644
+index 0000000..20ffa29
+--- /dev/null
++++ b/apps/runtime-min/package.json
+@@ -0,0 +1,15 @@
++{
++  "name": "@crowi/runtime-min",
++  "version": "2.0.0-alpha.31",
++  "private": true,
++  "type": "module",
++  "dependencies": {
++    "@crowi/api": "workspace:^",
++    "@crowi/plugin-storage-local": "workspace:^",
++    "@crowi/plugin-search-mongo": "workspace:^",
++    "@crowi/plugin-renderer-katex": "workspace:^",
++    "@crowi/plugin-renderer-mermaid": "workspace:^",
++    "@crowi/plugin-renderer-crowi-legacy": "workspace:^",
++    "@crowi/plugin-mail-smtp": "workspace:^"
++  }
++}

@@ -1,0 +1,15 @@
+{
+  "name": "@crowi/runtime-min",
+  "version": "2.0.0-alpha.31",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@crowi/api": "workspace:^",
+    "@crowi/plugin-storage-local": "workspace:^",
+    "@crowi/plugin-search-mongo": "workspace:^",
+    "@crowi/plugin-renderer-katex": "workspace:^",
+    "@crowi/plugin-renderer-mermaid": "workspace:^",
+    "@crowi/plugin-renderer-crowi-legacy": "workspace:^",
+    "@crowi/plugin-mail-smtp": "workspace:^"
+  }
+}

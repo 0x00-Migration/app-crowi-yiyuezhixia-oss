@@ -1,0 +1,3 @@
+{
+  "/(admin)/admin/mail/page": "app/(admin)/admin/mail/page.js"
+}

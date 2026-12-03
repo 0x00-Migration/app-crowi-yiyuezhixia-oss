@@ -1,0 +1,3 @@
+{
+  "/(auth)/trash/[[...slug]]/page": "app/(auth)/trash/[[...slug]]/page.js"
+}

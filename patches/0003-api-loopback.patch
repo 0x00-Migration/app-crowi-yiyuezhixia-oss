@@ -1,0 +1,13 @@
+diff --git a/packages/api/src/crowi/index.ts b/packages/api/src/crowi/index.ts
+index 4529b48..dbdd354 100644
+--- a/packages/api/src/crowi/index.ts
++++ b/packages/api/src/crowi/index.ts
+@@ -962,7 +962,7 @@ class Crowi {
+       };
+       server.once('error', onError);
+       server.once('listening', onListening);
+-      server.listen(this.port);
++      server.listen(this.port, '127.0.0.1');
+     });
+ 
+     return server as http.Server;
