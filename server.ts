@@ -119,6 +119,37 @@ function configForPage(): Config {
  * database copy, and seed the database on first install.
  */
 async function hydrateSecrets(config: Config): Promise<Config> {
+  if (process.env.CROWI_MONGO_URI) {
+    if (!config.secretToken || !config.encryptionKey || !config.passwordSeed) {
+      config = {
+        ...config,
+        secretToken: randomBytes(32).toString('base64'),
+        encryptionKey: randomBytes(32).toString('base64'),
+        passwordSeed: randomBytes(32).toString('hex'),
+      }
+      saveConfig(config)
+    }
+    const client = new MongoClient(config.mongoUri, { serverSelectionTimeoutMS: 5000 })
+    try {
+      await client
+        .db()
+        .collection('app_settings')
+        .updateOne(
+          { _id: 'crowi:secrets' as never },
+          {
+            $setOnInsert: {
+              secretToken: config.secretToken,
+              encryptionKey: config.encryptionKey,
+              passwordSeed: config.passwordSeed,
+            },
+          },
+          { upsert: true },
+        )
+    } finally {
+      await client.close().catch(() => {})
+    }
+    return config
+  }
   const client = new MongoClient(config.mongoUri, { serverSelectionTimeoutMS: 5000 })
   try {
     await client.connect()
@@ -768,6 +799,26 @@ function proxyHttp(req: IncomingMessage, res: ServerResponse, port: number, upst
       headers: req.headers,
     },
     (response) => {
+      const contentType = String(response.headers['content-type'] || '')
+      const inject =
+        port === ports.web &&
+        response.statusCode === 200 &&
+        contentType.includes('text/html') &&
+        !/^\/(installer|login)(\/|\?|$)/.test(req.url || '/')
+      if (inject) {
+        const chunks: Buffer[] = []
+        response.on('data', (chunk: Buffer) => chunks.push(chunk))
+        response.on('end', () => {
+          const original = Buffer.concat(chunks).toString('utf8')
+          const body = injectUi(original)
+          const headers = { ...response.headers }
+          delete headers['transfer-encoding']
+          headers['content-length'] = String(Buffer.byteLength(body))
+          res.writeHead(response.statusCode || 502, headers)
+          res.end(body)
+        })
+        return
+      }
       res.writeHead(response.statusCode || 502, response.headers)
       response.pipe(res)
     },
@@ -897,9 +948,529 @@ function readBody(req: IncomingMessage): Promise<string> {
   })
 }
 
+type Json = Record<string, unknown>
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let index = 0; index < 256; index += 1) {
+    let value = index
+    for (let bit = 0; bit < 8; bit += 1) {
+      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
+    }
+    table[index] = value >>> 0
+  }
+  return table
+})()
+
+function crc32(buffer: Buffer): number {
+  let value = 0xffffffff
+  for (const byte of buffer) value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8)
+  return (value ^ 0xffffffff) >>> 0
+}
+
+function dosDateTime(date: Date): { time: number; date: number } {
+  return {
+    time: (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2),
+    date: ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
+  }
+}
+
+function zipStored(files: { name: string; content: Buffer }[]): Buffer {
+  const entries: Buffer[] = []
+  const central: Buffer[] = []
+  let offset = 0
+  const stamp = dosDateTime(new Date())
+  for (const file of files) {
+    const name = Buffer.from(file.name, 'utf8')
+    const checksum = crc32(file.content)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6)
+    local.writeUInt16LE(0, 8)
+    local.writeUInt16LE(stamp.time, 10)
+    local.writeUInt16LE(stamp.date, 12)
+    local.writeUInt32LE(checksum, 14)
+    local.writeUInt32LE(file.content.length, 18)
+    local.writeUInt32LE(file.content.length, 22)
+    local.writeUInt16LE(name.length, 26)
+    local.writeUInt16LE(0, 28)
+    entries.push(local, name, file.content)
+
+    const header = Buffer.alloc(46)
+    header.writeUInt32LE(0x02014b50, 0)
+    header.writeUInt16LE(20, 4)
+    header.writeUInt16LE(20, 6)
+    header.writeUInt16LE(0x0800, 8)
+    header.writeUInt16LE(0, 10)
+    header.writeUInt16LE(stamp.time, 12)
+    header.writeUInt16LE(stamp.date, 14)
+    header.writeUInt32LE(checksum, 16)
+    header.writeUInt32LE(file.content.length, 20)
+    header.writeUInt32LE(file.content.length, 24)
+    header.writeUInt16LE(name.length, 28)
+    header.writeUInt16LE(0, 30)
+    header.writeUInt16LE(0, 32)
+    header.writeUInt16LE(0, 34)
+    header.writeUInt16LE(0, 36)
+    header.writeUInt32LE(0, 38)
+    header.writeUInt32LE(offset, 42)
+    central.push(header, name)
+    offset += local.length + name.length + file.content.length
+  }
+  const centralSize = central.reduce((sum, buffer) => sum + buffer.length, 0)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(files.length, 8)
+  end.writeUInt16LE(files.length, 10)
+  end.writeUInt32LE(centralSize, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...entries, ...central, end])
+}
+
+function sendJson(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  res.end(JSON.stringify(value))
+}
+
+function sendDownload(
+  res: ServerResponse,
+  filename: string,
+  contentType: string,
+  body: Buffer,
+): void {
+  res.writeHead(200, {
+    'content-type': contentType,
+    'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    'content-length': String(body.length),
+    'cache-control': 'no-store',
+  })
+  res.end(body)
+}
+
+const CROWI_UI_SCRIPT = `<script>
+(() => {
+  if (window.__crowiUiInstalled) return
+  window.__crowiUiInstalled = true
+  const state = { tag: '' }
+  const style = document.createElement('style')
+  style.textContent = '[data-crowi-ui]{position:fixed;right:18px;bottom:18px;z-index:2147483000;display:flex;flex-direction:column;gap:6px;align-items:flex-end;font:13px/1.4 system-ui,sans-serif}[data-crowi-ui] button,[data-crowi-ui] input,[data-crowi-ui] select{font:inherit;padding:6px 10px;border:1px solid #d0d5dd;border-radius:7px;background:#fff;color:#1f2328;cursor:pointer}[data-crowi-ui] button:hover{background:#eef4ff}[data-crowi-ui] .panel{background:#fff;border:1px solid #d0d5dd;border-radius:9px;padding:10px;box-shadow:0 8px 28px #10204022;max-width:340px;color:#1f2328}[data-crowi-ui] .row{display:flex;gap:6px;margin-top:6px}[data-crowi-ui] input{flex:1;min-width:150px;cursor:text}'
+  document.head.appendChild(style)
+  const root = document.createElement('div')
+  root.setAttribute('data-crowi-ui', '')
+  root.setAttribute('role', 'region')
+  root.setAttribute('aria-label', 'Crowi 扩展工具栏')
+  root.innerHTML = '<div class="panel" role="status" aria-live="polite" aria-label="操作结果" hidden></div><button type="button" data-act="export" data-crowi-action="export-page" aria-label="导出本页 Markdown">导出本页 Markdown</button><button type="button" data-act="tree" data-crowi-action="export-tree" aria-label="导出子树 ZIP">导出子树 ZIP</button><button type="button" data-act="health" data-crowi-action="health-report" aria-label="站点体检">站点体检</button><button type="button" data-act="tags" data-crowi-action="tags" aria-label="标签浏览">标签浏览</button>'
+  document.body.appendChild(root)
+  const panel = root.querySelector('.panel')
+  const notify = (text) => {
+    panel.hidden = false
+    panel.textContent = text
+    setTimeout(() => { panel.hidden = true }, 8000)
+  }
+  const currentPath = () => {
+    const match = location.pathname.match(/^\\/(_edit\\?path=)?(.+)$/)
+    if (match) return decodeURIComponent(match[2]).replace(/\\/$/, '')
+    return '/'
+  }
+  const withCredential = (url) => {
+    const token = localStorage.getItem('accessToken') || ''
+    if (!token) return url
+    return url + (url.includes('?') ? '&' : '?') + 'credential=' + encodeURIComponent(token)
+  }
+  const download = async (url, name) => {
+    const response = await fetch(withCredential(url))
+    if (!response.ok) throw new Error(await response.text())
+    const blob = await response.blob()
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = name
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(link.href)
+  }
+  root.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-act]')
+    if (!button) return
+    try {
+      const path = currentPath()
+      if (button.dataset.act === 'export') {
+        await download('/__crowi/api/export?path=' + encodeURIComponent(path), path.replace(/^\\//, '').replace(/\\//g, '--') + '.md')
+        notify('已导出：' + path)
+      } else if (button.dataset.act === 'tree') {
+        await download('/__crowi/api/export-tree?path=' + encodeURIComponent(path), path.replace(/^\\//, '').replace(/\\//g, '--') + '-pages.zip')
+        notify('已导出页面树：' + path)
+      } else if (button.dataset.act === 'health') {
+        const report = await fetch(withCredential('/__crowi/api/health-report')).then(r => r.json())
+        panel.hidden = false
+        panel.textContent = '站点体检：共 ' + report.totalPages + ' 页；空页 ' + report.emptyPages.length + '；重复标题 ' + report.duplicateTitles.length + '；断链 ' + report.brokenLinks.length
+      } else if (button.dataset.act === 'tags') {
+        const data = await fetch(withCredential('/__crowi/api/tags')).then(r => r.json())
+        panel.hidden = false
+        panel.textContent = '标签：' + (data.tags.length ? data.tags.join('、') : '暂无；在页面正文加“## 标签”小节，每行写一个 - 标签名')
+      }
+    } catch (error) {
+      notify('操作失败：' + error.message)
+    }
+  })
+  const registerActions = () => {
+    if (window.__crowiActionsRegistered) return
+    window.__crowiActionsRegistered = true
+    import('acde:actions').then(({ actions }) => {
+      const run = (name, args) => fetch(withCredential('/__crowi/api/action'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, args }) }).then(async r => {
+        const body = await r.json()
+        if (body?.ok) return { ok: true, output: body.output }
+        return { ok: false, error: { code: body?.error?.code || 'crowi_action_failed', message: body?.error?.message || ('action failed: ' + r.status) } }
+      })
+      actions.handle('create_page', (args) => run('create_page', args))
+      actions.handle('append_to_page', (args) => run('append_to_page', args))
+      actions.handle('list_page_revisions', (args) => run('list_page_revisions', args))
+      window.__crowiActionsReady = true
+    }).catch(() => {
+      window.__crowiActionsRegistered = false
+    })
+  }
+  registerActions()
+  setInterval(registerActions, 1000)
+})()
+</script>`
+
+function injectUi(html: string): string {
+  if (html.includes('__crowiUiInstalled')) return html
+  if (html.includes('</body>')) return html.replace('</body>', `${CROWI_UI_SCRIPT}</body>`)
+  return `${html}${CROWI_UI_SCRIPT}`
+}
+
+function parseBearer(req: IncomingMessage): string {
+  const header = req.headers.authorization || ''
+  return header.startsWith('Bearer ') ? header.slice(7).trim() : ''
+}
+
+function credential(req: IncomingMessage): string {
+  const fromHeader = parseBearer(req)
+  const fromQuery = new URL(req.url || '/', 'http://acde.local').searchParams.get('credential')
+  return fromHeader || fromQuery || ''
+}
+
+async function callApi(
+  req: IncomingMessage,
+  path: string,
+  method = 'GET',
+  body?: Json,
+): Promise<{ status: number; value: Json }> {
+  const token = parseBearer(req)
+  const headers: Record<string, string> = { accept: 'application/json' }
+  const fromQuery = new URL(req.url || '/', 'http://acde.local').searchParams.get('credential')
+  const authToken = token || fromQuery
+  if (authToken) headers.authorization = `Bearer ${authToken}`
+  if (body) headers['content-type'] = 'application/json'
+  const response = await fetch(`http://127.0.0.1:${ports.api}${path}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const text = await response.text()
+  let value: Json = {}
+  try {
+    value = text ? (JSON.parse(text) as Json) : {}
+  } catch {
+    value = { detail: text.slice(0, 500) }
+  }
+  return { status: response.status, value }
+}
+
+async function apiIdentity(req: IncomingMessage): Promise<string> {
+  return credential(req)
+}
+
+function bodyText(value: Json): string {
+  for (const key of ['body', 'markdown', 'content']) {
+    const candidate = value[key]
+    if (typeof candidate === 'string') return candidate
+  }
+  const revision = value.revision
+  if (revision && typeof revision === 'object') {
+    const candidate = (revision as Json).body
+    if (typeof candidate === 'string') return candidate
+  }
+  return ''
+}
+
+function pagePath(value: Json): string {
+  for (const key of ['path', 'pagePath']) {
+    const candidate = value[key]
+    if (typeof candidate === 'string') return candidate
+  }
+  return ''
+}
+
+function pageId(value: Json): string {
+  const candidate = value._id || value.id || value.page_id
+  return typeof candidate === 'string' ? candidate : ''
+}
+
+async function getPage(req: IncomingMessage, path: string): Promise<Json | null> {
+  const result = await callApi(req, `/pages?path=${encodeURIComponent(path)}`)
+  if (result.status !== 200) return null
+  const page = result.value.page
+  return page && typeof page === 'object' ? (page as Json) : null
+}
+
+async function getPageBody(req: IncomingMessage, path: string): Promise<string> {
+  const page = await getPage(req, path)
+  if (!page) throw new Error(`找不到页面：${path}`)
+  const body = bodyText(page)
+  if (body) return body
+  const id = pageId(page)
+  if (!id) throw new Error(`页面没有正文：${path}`)
+  const detail = await callApi(req, `/pages?page_id=${encodeURIComponent(id)}`)
+  return bodyText(detail.value.page as Json || {})
+}
+
+async function listPages(req: IncomingMessage, prefix = ''): Promise<Json[]> {
+  const pages: Json[] = []
+  for (let offset = 0; offset < 2000; offset += 100) {
+    const query = new URLSearchParams({ limit: '100', offset: String(offset), sort: 'path', order: 'asc' })
+    if (prefix) query.set('path_prefix', prefix)
+    const result = await callApi(req, `/pages/list?${query}`)
+    if (result.status !== 200) throw new Error(`列出页面失败：${result.status}`)
+    const rows = result.value.pages
+    if (!Array.isArray(rows) || rows.length === 0) break
+    pages.push(...(rows as Json[]))
+    if (rows.length < 100) break
+  }
+  return pages
+}
+
+async function collectBodyText(req: IncomingMessage, page: Json): Promise<string> {
+  const body = bodyText(page)
+  if (body) return body
+  const id = pageId(page)
+  if (!id) return ''
+  const detail = await callApi(req, `/pages?page_id=${encodeURIComponent(id)}`)
+  return bodyText((detail.value.page as Json) || {})
+}
+
+async function listWikiPages(req: IncomingMessage): Promise<{ path: string; id: string; body: string }[]> {
+  const result: { path: string; id: string; body: string }[] = []
+  for (const page of await listPages(req)) {
+    const path = pagePathValue(page)
+    if (!path) continue
+    result.push({ path, id: pageId(page), body: await collectBodyText(req, page) })
+  }
+  return result
+}
+
+function normalizePagePath(path: string): string {
+  if (!path.startsWith('/')) return `/${path}`
+  return path.length > 1 ? path.replace(/\/+$/, '') : path
+}
+
+function tagsFromBody(body: string): string[] {
+  const tags = new Set<string>()
+  for (const line of body.split(/\r?\n/)) {
+    if (/^##\s+标签\s*$/i.test(line.trim())) continue
+    const match = line.match(/^\s*[-*]\s+([^\s#][^#]*?)\s*(?:#\S+)?\s*$/)
+    if (!match) continue
+    const tag = match[1].trim()
+    if (tag && tag.length <= 60 && !tag.includes('/')) tags.add(tag)
+  }
+  return [...tags]
+}
+
+function safeFilename(path: string): string {
+  const cleaned = path.replace(/^\/+/, '').replace(/[\\?%*:|"<>]/g, '_').replace(/\//g, '--')
+  return cleaned || 'page'
+}
+
+async function handleFeatureApi(
+  req: IncomingMessage,
+  res: ServerResponse,
+  path: string,
+): Promise<boolean> {
+  if (!path.startsWith('/__crowi/')) return false
+
+  if (path === '/__crowi/status' || path === '/__crowi/retry' || path === '/__crowi/config') {
+    return false
+  }
+
+  if (
+    path !== '/__crowi/status' &&
+    path !== '/__crowi/retry' &&
+    path !== '/__crowi/config' &&
+    phase !== 'ready'
+  ) {
+    sendJson(res, 503, { error: 'crowi_not_ready', phase })
+    return true
+  }
+
+  const query = new URL(req.url || '/', 'http://acde.local').searchParams
+  const method = req.method || 'GET'
+
+  try {
+    if (path === '/__crowi/actions' && method === 'GET') {
+      sendJson(res, 200, { ok: true, actions: ['create_page', 'append_to_page', 'list_page_revisions'] })
+      return true
+    }
+
+    if (path === '/__crowi/api/export' && method === 'GET') {
+      const pagePath = normalizePagePath(query.get('path') || '')
+      if (!pagePath || pagePath === '/') throw new Error('缺少 path 参数')
+      const body = await getPageBody(req, pagePath)
+      sendDownload(res, `${safeFilename(pagePath)}.md`, 'text/markdown; charset=utf-8', Buffer.from(body, 'utf8'))
+      return true
+    }
+
+    if (path === '/__crowi/api/export-tree' && method === 'GET') {
+      const root = normalizePagePath(query.get('path') || '')
+      if (!root || root === '/') throw new Error('缺少 path 参数')
+      const pages = await listWikiPages(req)
+      const scoped = pages.filter((page) => page.path === root || page.path.startsWith(`${root}/`))
+      if (!scoped.length) throw new Error(`页面树为空：${root}`)
+      const files: { name: string; content: Buffer }[] = []
+      const usedNames = new Set<string>()
+      for (const page of scoped) {
+        let filename = `${page.path.replace(/^\/+/, '').replace(/[\\?%*:|"<>]/g, '_')}.md`
+        if (usedNames.has(filename)) filename = `${filename}.${page.id || 'dup'}`
+        usedNames.add(filename)
+        files.push({ name: filename, content: Buffer.from(page.body, 'utf8') })
+      }
+      const archive = zipStored(files)
+      sendDownload(res, `${safeFilename(root)}-pages.zip`, 'application/zip', archive)
+      return true
+    }
+
+    if (path === '/__crowi/api/health-report' && method === 'GET') {
+      const pages = await listWikiPages(req)
+      const paths = new Set<string>()
+      const bodies = new Map<string, string>()
+      for (const page of pages) {
+        paths.add(page.path)
+        bodies.set(page.path, page.body)
+      }
+      const emptyPages: string[] = []
+      const duplicateTitles: string[] = []
+      const brokenLinks: { from: string; to: string }[] = []
+      const titleCounts = new Map<string, number>()
+      for (const page of pages) {
+        const pagePath = page.path
+        const body = bodies.get(pagePath) || ''
+        if (!body.trim()) emptyPages.push(pagePath)
+        const title = body.match(/^#\s+(.+)$/m)?.[1]?.trim()
+        if (title) titleCounts.set(title, (titleCounts.get(title) || 0) + 1)
+        for (const match of body.matchAll(/\[[^\]]*\]\((\/[^)\s]+)\)/g)) {
+          const target = normalizePagePath(match[1].split('#')[0])
+          if (target && !paths.has(target)) brokenLinks.push({ from: pagePath, to: target })
+        }
+      }
+      for (const [title, count] of titleCounts) {
+        if (count > 1) duplicateTitles.push(`${title} (${count})`)
+      }
+      sendJson(res, 200, {
+        ok: true,
+        totalPages: pages.length,
+        emptyPages,
+        duplicateTitles: duplicateTitles.sort(),
+        brokenLinks: brokenLinks.slice(0, 100),
+      })
+      return true
+    }
+
+    if (path === '/__crowi/api/tags' && method === 'GET') {
+      const tag = query.get('tag') || ''
+      const index: Record<string, string[]> = {}
+      for (const page of await listWikiPages(req)) {
+        for (const item of tagsFromBody(page.body)) {
+          index[item] = index[item] || []
+          index[item].push(page.path)
+        }
+      }
+      if (tag) {
+        sendJson(res, 200, { ok: true, tag, pages: index[tag] || [] })
+      } else {
+        sendJson(res, 200, {
+          ok: true,
+          tags: Object.keys(index).sort((left, right) => index[right].length - index[left].length || left.localeCompare(right)),
+          index,
+        })
+      }
+      return true
+    }
+
+    if (path === '/__crowi/api/action' && method === 'POST') {
+      const raw = await readBody(req)
+      const input = raw ? (JSON.parse(raw) as Json) : {}
+      const name = typeof input.name === 'string' ? input.name : ''
+      const args = input.args && typeof input.args === 'object' ? (input.args as Json) : {}
+      if (name === 'create_page') {
+        const target = normalizePagePath(String(args.path || ''))
+        const body = String(args.body || '')
+        if (!target || target === '/' || !body.trim()) throw new Error('create_page 需要 path 和 body')
+        const result = await callApi(req, '/pages', 'POST', { path: target, body })
+        if (result.status >= 400) throw new Error(`create_page 失败：${result.status} ${JSON.stringify(result.value)}`)
+        sendJson(res, 200, { ok: true, output: { path: target, pageId: pageId(result.value.page as Json || {}) } })
+        return true
+      }
+      if (name === 'append_to_page') {
+        const target = normalizePagePath(String(args.path || ''))
+        const text = String(args.text || '')
+        if (!target || target === '/' || !text.trim()) throw new Error('append_to_page 需要 path 和 text')
+        const page = await getPage(req, target)
+        if (!page) throw new Error(`找不到页面：${target}`)
+        const body = `${bodyText(page).replace(/\s+$/, '')}\n\n${text}\n`
+        const id = pageId(page)
+        const result = await callApi(req, '/pages', 'PUT', { page_id: id, body })
+        if (result.status >= 400) throw new Error(`append_to_page 失败：${result.status} ${JSON.stringify(result.value)}`)
+        sendJson(res, 200, { ok: true, output: { path: target, pageId: id } })
+        return true
+      }
+      if (name === 'list_page_revisions') {
+        const target = normalizePagePath(String(args.path || ''))
+        const limit = Math.max(1, Math.min(50, Number(args.limit) || 10))
+        if (!target || target === '/') throw new Error('list_page_revisions 需要 path')
+        const page = await getPage(req, target)
+        if (!page) throw new Error(`找不到页面：${target}`)
+        const id = pageId(page)
+        const result = await callApi(req, `/pages/${encodeURIComponent(id)}/revisions?limit=${limit}`)
+        if (result.status >= 400) throw new Error(`list_page_revisions 失败：${result.status}`)
+        const revisions = Array.isArray(result.value.revisions) ? result.value.revisions : []
+        sendJson(res, 200, {
+          ok: true,
+          output: {
+            path: target,
+            count: revisions.length,
+            revisions: revisions.map((item) => {
+              const revision = item as Json
+              return { id: revision._id || revision.id, createdAt: revision.createdAt }
+            }),
+          },
+        })
+        return true
+      }
+      throw new Error(`未知 action：${name}`)
+    }
+  } catch (error) {
+    sendJson(res, 400, { error: { code: 'crowi_feature_error', message: (error as Error).message } })
+    return true
+  }
+
+  return false
+}
+
+function pagePathValue(page: Json): string {
+  const value = page.path
+  return typeof value === 'string' ? normalizePagePath(value) : ''
+}
+
 async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = req.url || '/'
   const path = url.split('?')[0]
+
+  if (await handleFeatureApi(req, res, path)) return
 
   if (path === '/__crowi/status') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })

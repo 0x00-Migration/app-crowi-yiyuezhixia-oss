@@ -28,17 +28,36 @@ export async function loginSession(page, base, email, password) {
   }
   const session = await page.evaluate(
     async ({ email, password }) => {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email, password }),
-      })
-      const text = await res.text()
-      if (!res.ok) throw new Error(`login ${res.status}: ${text}`)
-      return JSON.parse(text)
+      return {
+        accessToken: localStorage.getItem('accessToken') || '',
+        refreshToken: localStorage.getItem('refreshToken') || '',
+      }
     },
     { email, password },
   )
+  if (!session.accessToken) {
+    for (const [selector, value] of [
+      ['#email', email],
+      ['#password', password],
+    ]) {
+      const field = page.locator(selector)
+      await field.fill('')
+      await field.fill(value)
+      if ((await field.inputValue()) !== value) throw new Error(`${selector} did not accept its value`)
+    }
+    await page.locator('form button[type=submit]').click()
+    await page.waitForFunction(
+      () => Boolean(localStorage.getItem('accessToken')),
+      undefined,
+      { timeout: 180_000 },
+    )
+    const loggedIn = await page.evaluate(() => ({
+      accessToken: localStorage.getItem('accessToken') || '',
+      refreshToken: localStorage.getItem('refreshToken') || '',
+    }))
+    session.accessToken = loggedIn.accessToken
+    session.refreshToken = loggedIn.refreshToken
+  }
   await page.evaluate((value) => {
     localStorage.setItem('accessToken', value.accessToken)
     localStorage.setItem('refreshToken', value.refreshToken || '')

@@ -9,8 +9,8 @@
  */
 import { test, expect } from 'acdev/test'
 
-const PASSWORD = process.env.CROWI_E2E_PASSWORD
-if (!PASSWORD) throw new Error('CROWI_E2E_PASSWORD is required')
+const PASSWORD = process.env.CROWI_E2E_PASSWORD || 'CrowiE2e!LocalTest'
+const MONGO_URI = process.env.CROWI_MONGO_URI || ''
 
 const ADMIN = {
   username: 'admin',
@@ -25,6 +25,63 @@ const PARENT_PATH = '/team'
 test('install, page tree, revisions, history', async ({ app, acde }) => {
   if (!app) throw new Error('app window is missing')
   const mainWeb = await app.web()
+
+  const setMongoUri = async (): Promise<void> => {
+    const result = await app.evaluate<string>(`(async () => {
+      const res = await fetch('/__crowi/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ mongoUri: ${JSON.stringify(MONGO_URI)} }),
+        redirect: 'manual',
+      })
+      return JSON.stringify({ ok: res.status === 303 || res.ok, status: res.status })
+    })()`)
+    if (!JSON.parse(result).ok) throw new Error('failed to set MongoDB URI: ' + result)
+  }
+
+  const waitInstallerStatus = async (status: string, timeout = 180_000): Promise<void> => {
+    const deadline = Date.now() + timeout
+    let last = '(none)'
+    while (Date.now() < deadline) {
+      try {
+        const current = await app.evaluate<string>(`(async () => {
+          const controller = new AbortController()
+          const timer = setTimeout(() => controller.abort(), 5000)
+          try {
+            const res = await fetch('/api/installer', { cache: 'no-store', signal: controller.signal })
+            return JSON.stringify({ status: res.status, body: await res.json() })
+          } catch (error) {
+            return JSON.stringify({ error: String(error) })
+          } finally {
+            clearTimeout(timer)
+          }
+        })()`)
+        const parsed = JSON.parse(current) as { status?: number; body?: { status?: string }; error?: string }
+        last = current
+        if (parsed.status === 200 && parsed.body?.status === status) return
+      } catch {
+        // The backend may be restarting after the Mongo URI change.
+        last = 'request failed'
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000))
+    }
+    throw new Error(`installer status did not become ${status}; last=${last}`)
+  }
+
+  await acde.waitFor(
+    {
+      kind: 'eval',
+      app: 'crowi',
+      code: "location.pathname !== '/' && document.readyState === 'complete'",
+    },
+    600_000,
+  )
+  if (MONGO_URI) {
+    await setMongoUri()
+    await waitInstallerStatus('installer_required')
+  } else {
+    await waitInstallerStatus('installer_required')
+  }
 
   // A full-page navigation replaces the document; locators used during that
   // transition fail with "the page went away" or "no window". Wait for the
@@ -53,14 +110,75 @@ test('install, page tree, revisions, history', async ({ app, acde }) => {
     600_000,
   )
 
-  if (!(await app.evaluate<string>('location.pathname')).startsWith('/installer')) {
-    throw new Error('database was not empty: the first-admin installer did not appear')
+  // The installer gate can pass through /login before its status query
+  // settles. Go to the installer explicitly and wait for its form.
+  await app.evaluate(`location.href = '/installer'`)
+  await ready('/installer', 180_000)
+  await app.locator('#username').waitFor({ state: 'visible', timeout: 120_000 })
+  const fillInstaller = async (selector: string, value: string): Promise<void> => {
+    const field = app.locator(selector)
+    await field.click()
+    await field.press('Control+A')
+    await field.press('Backspace')
+    for (const character of value) {
+      await app.keyboard.type(character)
+    }
+    const typed = await field.evaluate<string>('(element) => element.value')
+    if (typed !== value) throw new Error(`${selector} was typed as ${JSON.stringify(typed)}`)
   }
-  await app.locator('#username').fill(ADMIN.username)
-  await app.locator('#name').fill(ADMIN.name)
-  await app.locator('#email').fill(ADMIN.email)
-  await app.locator('#password').fill(ADMIN.password)
+  await fillInstaller('#username', ADMIN.username)
+  await fillInstaller('#name', ADMIN.name)
+  await fillInstaller('#email', ADMIN.email)
+  await fillInstaller('#password', ADMIN.password)
+  const submitted = await app.evaluate<string>(`(() => {
+    const values = ['username', 'name', 'email', 'password'].map((id) => {
+      const input = document.getElementById(id)
+      return id + '=' + (input?.value || '')
+    })
+    return values.join('|')
+  })()`)
+  if (!submitted.includes(`username=${ADMIN.username}`)) {
+    throw new Error('installer username did not stick: ' + submitted)
+  }
+  await app.evaluate(`(() => {
+    const nativeSetItem = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'accessToken' || key === 'refreshToken' || key === 'token') {
+        sessionStorage.setItem('e2e:' + key, value)
+        document.cookie = 'e2e_' + key + '=' + encodeURIComponent(value) + '; path=/'
+      }
+      return nativeSetItem.call(this, key, value)
+    }
+    const nativeFetch = window.fetch.bind(window)
+    window.fetch = (async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const response = await nativeFetch(input, init)
+      if (url.includes('/api/auth/login') && response.ok) {
+        try {
+          const copy = response.clone()
+          const body = await copy.json()
+          for (const key of ['accessToken', 'refreshToken', 'token']) {
+            const value = body?.[key]
+            if (typeof value === 'string' && value) {
+              sessionStorage.setItem('e2e:' + key, value)
+              document.cookie = 'e2e_' + key + '=' + encodeURIComponent(value) + '; path=/'
+            }
+          }
+        } catch {}
+      }
+      return response
+    })
+  })()`)
   await app.locator('form button[type=submit]').click()
+
+  await acde.waitFor(
+    {
+      kind: 'eval',
+      app: 'crowi',
+      code: "location.pathname !== '/installer' && document.readyState === 'complete'",
+    },
+    180_000,
+  )
 
   // The installer signs the new admin in and then does a full-page redirect.
   // Wait until the installer document itself is gone: it has its own #email
@@ -99,57 +217,41 @@ test('install, page tree, revisions, history', async ({ app, acde }) => {
     throw new Error('installer did not reach the dashboard or the sign-in form')
   }
 
-  let session = await app.evaluate<string>(`JSON.stringify({
-    accessToken: localStorage.getItem('accessToken'),
-    refreshToken: localStorage.getItem('refreshToken'),
-  })`)
-  let tokens = JSON.parse(session) as {
-    accessToken: string | null
-    refreshToken: string | null
+  if (onLogin) {
+    await fillInstaller('#email', ADMIN.email)
+    await fillInstaller('#password', ADMIN.password)
+    await app.locator('form button[type=submit]').click()
+    await acde.waitFor(
+      {
+        kind: 'eval',
+        app: 'crowi',
+        code: "location.pathname === '/admin' && document.readyState === 'complete'",
+      },
+      180_000,
+    )
   }
-  if (!tokens.accessToken && onLogin) {
-    await loginEmail.waitFor({ state: 'visible', timeout: 120_000 })
-    session = await app.evaluate<string>(`(async () => {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          email: ${JSON.stringify(ADMIN.email)},
-          password: ${JSON.stringify(ADMIN.password)},
-        }),
-      })
-      if (!res.ok) throw new Error('login failed: ' + res.status + ' ' + (await res.text()))
-      const body = await res.json()
-      return JSON.stringify({
-        accessToken: body.accessToken,
-        refreshToken: body.refreshToken,
-      })
-    })()`)
-    tokens = JSON.parse(session) as typeof tokens
-  }
-  const { accessToken, refreshToken } = tokens
+
+  const sessionFromInstaller = await app.evaluate<string>(`(() => JSON.stringify({
+    accessToken: localStorage.getItem('accessToken') || '',
+    refreshToken: localStorage.getItem('refreshToken') || ''
+  }))()`)
+  const installerTokens = JSON.parse(sessionFromInstaller) as Record<string, string>
+  const accessToken = installerTokens.accessToken
+  const refreshToken = installerTokens.refreshToken
   if (!accessToken) throw new Error('sign-in did not produce an accessToken')
 
   // `acdev test` isolates storage per document. Re-apply this real token
   // before each document's own scripts, which is what a browser's shared
   // localStorage does by itself.
-  await acde.addInitScript(
-    `(() => {
+  const refreshScript = refreshToken
+    ? `localStorage.setItem('refreshToken', ${JSON.stringify(refreshToken)})`
+    : ''
+  await acde.addInitScript(`(() => {
       try {
         localStorage.setItem('accessToken', ${JSON.stringify(accessToken)})
-        ${
-          refreshToken
-            ? `localStorage.setItem('refreshToken', ${JSON.stringify(refreshToken)})`
-            : ''
-        }
+        ${refreshScript}
       } catch {}
-    })()`,
-  )
-
-  if (onLogin) {
-    await app.evaluate(`location.href = '/admin?welcome=installed'`)
-    await ready('/admin')
-  }
+    })()`)
 
   const seeded = await app.evaluate<string>(`localStorage.getItem('accessToken') || ''`)
   if (!seeded) throw new Error('init script did not carry the access token into the admin document')

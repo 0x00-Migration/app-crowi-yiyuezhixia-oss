@@ -64,19 +64,22 @@ await page.waitForFunction(
   { timeout: 180_000 },
 )
 
-const session = await page.evaluate(
-  async ({ email, password }) => {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email, password }),
-    })
-    const body = await res.json()
-    if (!res.ok) throw new Error(`login ${res.status}: ${JSON.stringify(body)}`)
-    return body
-  },
-  { email, password },
-)
+let session = await page.evaluate(() => ({
+  accessToken: localStorage.getItem('accessToken') || '',
+  refreshToken: localStorage.getItem('refreshToken') || '',
+}))
+if (!session.accessToken) {
+  await page.locator('#email').fill(email)
+  await page.locator('#password').fill(password)
+  await page.locator('form button[type=submit]').click()
+  await page.waitForFunction(() => Boolean(localStorage.getItem('accessToken')), undefined, {
+    timeout: 180_000,
+  })
+  session = await page.evaluate(() => ({
+    accessToken: localStorage.getItem('accessToken') || '',
+    refreshToken: localStorage.getItem('refreshToken') || '',
+  }))
+}
 await page.evaluate((value) => {
   localStorage.setItem('accessToken', value.accessToken)
   localStorage.setItem('refreshToken', value.refreshToken || '')

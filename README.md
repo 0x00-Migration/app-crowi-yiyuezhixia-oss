@@ -116,8 +116,12 @@ acdev check
 acdev build
 
 # F1/F2/F4：首次建管理员、父子页面、保存修订、历史列表（单应用会话）
-CROWI_E2E_PASSWORD='<密码>' acdev test e2e/crowi.e2e.ts --timeout 1800000 --bail
+acdev test e2e/crowi.e2e.ts --timeout 1800000 --bail
 ```
+
+`CROWI_E2E_PASSWORD` 可选，默认使用测试专用密码；`CROWI_MONGO_URI` 可选，设置后会切换到
+指定 MongoDB 库，不设置时使用 `config.json` / 环境变量里已配置的空库。第一条用例覆盖真实
+首次安装流程，因此目标库必须为空。
 
 以下脚本针对 `acdev build` 产出的真实后端运行（默认 `http://127.0.0.1:3100`，
 可用 `CROWI_BASE` 覆盖）：
@@ -154,12 +158,39 @@ node e2e/mongo-down/verify.mjs
   验证：停掉 MongoDB 后启动应用 → 出现提示页；启动 MongoDB → 5 秒内自动恢复。
 - **配置持久化**：首次启动生成的安全密钥与 MongoDB 地址写在应用数据目录 `config.json`，
   重启/关窗后页面、历史、配置都保留。
+- **单页导出 Markdown**：页面右下角「导出本页 Markdown」按钮，把当前页正文下载为 `.md`。
+  对应接口：`GET /__crowi/api/export?path=<页面路径>&credential=<accessToken>`。
+- **子树导出 ZIP**：页面右下角「导出子树 ZIP」按钮，把当前路径及其子页面按 Markdown 文件打包下载。
+  对应接口：`GET /__crowi/api/export-tree?path=<页面路径>&credential=<accessToken>`。
+- **站点体检**：页面右下角「站点体检」按钮，统计总页数、空页、重复标题和不存在的站内链接。
+  对应接口：`GET /__crowi/api/health-report?credential=<accessToken>`。
+- **标签浏览**：页面右下角「标签浏览」按钮，汇总页面正文里 `## 标签` 小节下的 `- 标签名`。
+  对应接口：`GET /__crowi/api/tags?credential=<accessToken>`，可用 `tag=<标签名>` 过滤。
+
+这些新功能都在同源应用后端实现，不需要额外公开链接或服务器。按钮只注入到 Crowi 的正常页面，
+安装页和登录页保持上游原样，避免影响安装和登录流程。
 
 ## 总管
 
-- 总管能操作：未实现。页面语义按上游原有结构保留（登录、页面、编辑器、历史），未额外加
-  `data-*` 语义标注。
-- 总管能调用：未声明 `actions`。本仓库聚焦迁移与四条核心功能，未实现总管功能调用。
+- 总管能操作：页面保留上游原生可访问结构（表单、按钮、编辑器、历史列表），右下角扩展工具栏
+  使用 `role="region"` + `aria-label`、`role="status"` + `aria-live="polite"` 状态提示和
+  `data-crowi-action` 稳定标识；总管可通过标准窗口操作完成登录、建页、编辑、保存、查看历史
+  以及导出、体检、标签浏览。
+- 总管能调用：在 `acde.config.jsonc` 声明了 3 个 actions，页面通过 `acde:actions` 注册 handler：
+  - `create_page`：参数 `{ path, body }`，新建页面。
+  - `append_to_page`：参数 `{ path, text }`，在已有页面末尾追加 Markdown。
+  - `list_page_revisions`：参数 `{ path, limit }`，列出页面历史版本。
+
+实测命令（应用运行时执行）：
+
+```sh
+echo '{"path":"/acdev-action-ok","body":"# ACDE Action OK"}' | acdev action crowi create_page -
+echo '{"path":"/acdev-action-ok","text":"Appended through native acdev action."}' | acdev action crowi append_to_page -
+echo '{"path":"/acdev-action-ok","limit":5}' | acdev action crowi list_page_revisions -
+```
+
+三条命令均返回 `{ "ok": true, "output": ... , "approved": false }`。`approved: false` 是本机
+`acdev dev` 没有系统审批代理时的正常结果，不代表 action 失败。
 
 ## AI 工具
 

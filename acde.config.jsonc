@@ -16,5 +16,68 @@
   "capabilities": {
     "open": ["crowi"]
   },
-  "services": []
+  "services": [],
+  "actions": [
+    {
+      "name": "create_page",
+      "description": "在 Crowi 中新建一个页面。参数 path 是页面路径（例如 /team/handbook），body 是 Markdown 正文。返回新页面的路径和页面 ID。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "页面路径，必须以 / 开头" },
+          "body": { "type": "string", "description": "Markdown 正文" }
+        },
+        "required": ["path", "body"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "pageId": { "type": "string" }
+        }
+      },
+      "annotations": { "toolRisk": "risky" }
+    },
+    {
+      "name": "append_to_page",
+      "description": "在 Crowi 已有页面正文末尾追加内容。参数 path 是页面路径，text 是要追加的 Markdown 文本。返回页面路径和页面 ID。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "页面路径，必须以 / 开头" },
+          "text": { "type": "string", "description": "要追加到正文末尾的 Markdown 文本" }
+        },
+        "required": ["path", "text"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "pageId": { "type": "string" }
+        }
+      },
+      "annotations": { "toolRisk": "risky" }
+    },
+    {
+      "name": "list_page_revisions",
+      "description": "列出 Crowi 某个页面的历史版本。参数 path 是页面路径，limit 是返回条数（默认 10，最大 50）。返回版本 ID 和时间。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "description": "页面路径，必须以 / 开头" },
+          "limit": { "type": "number", "description": "返回条数，默认 10，最大 50" }
+        },
+        "required": ["path"]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "count": { "type": "number" },
+          "revisions": { "type": "array", "items": { "type": "object" } }
+        }
+      },
+      "annotations": { "toolRisk": "readOnly" }
+    }
+  ]
 }
