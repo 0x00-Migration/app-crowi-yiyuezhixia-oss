@@ -271,21 +271,48 @@ test('install, page tree, revisions, history', async ({ app, acde }) => {
     120_000,
   )
 
+  // CodeMirror mounts before its document loads, so keystrokes typed in that
+  // gap are silently dropped (the save then persists the unchanged draft).
+  // Verify the editor actually shows what was typed and retry, mirroring the
+  // fill-then-verify pattern used for the installer fields.
+  const typeIntoEditor = async (text: string, attempts = 3): Promise<void> => {
+    const needle = JSON.stringify(text.replace(/\s+/g, ' ').trim())
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      await app.locator('.cm-content').first().click()
+      await app.keyboard.press('Control+A')
+      await app.keyboard.press('Backspace')
+      await app.keyboard.type(text)
+      const accepted = await acde
+        .waitFor(
+          {
+            kind: 'eval',
+            app: 'crowi',
+            code: `(() => {
+              const editor = document.querySelector('.cm-content')
+              const normalize = (value) => (value || '').replace(/\\s+/g, ' ')
+              return Boolean(editor && normalize(editor.innerText).includes(${needle}))
+            })()`,
+          },
+          30_000,
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (accepted) return
+    }
+    throw new Error(`editor did not accept the typed text after ${attempts} attempts`)
+  }
+
   await app.evaluate(`location.href = '/_edit?path=${PARENT_PATH}'`)
   await ready('/_edit')
   await app.locator('.cm-content').first().waitFor({ state: 'visible', timeout: 120_000 })
-  await app.locator('.cm-content').first().click()
-  await app.keyboard.press('Control+End')
-  await app.keyboard.type('# Team\n\nParent page body.')
+  await typeIntoEditor('# Team\n\nParent page body.')
   await app.locator('footer button').filter({ hasText: /Save|保存/ }).first().click()
   await ready(PARENT_PATH, 60_000)
 
   await app.evaluate(`location.href = '/_edit?path=${CHILD_PATH}'`)
   await ready('/_edit')
   await app.locator('.cm-content').first().waitFor({ state: 'visible', timeout: 120_000 })
-  await app.locator('.cm-content').first().click()
-  await app.keyboard.press('Control+End')
-  await app.keyboard.type('# Handbook\n\nChild page body.')
+  await typeIntoEditor('# Handbook\n\nChild page body.')
   await app.locator('footer button').filter({ hasText: /Save|保存/ }).first().click()
   await ready(CHILD_PATH, 60_000)
 
@@ -306,34 +333,17 @@ test('install, page tree, revisions, history', async ({ app, acde }) => {
   // desktop-session test: a single-app test session does not support opening
   // a second app window (`apps.open`).
   const marker = `collab marker ${Date.now()}`
-  // `.cm-content` is mounted before CodeMirror has loaded the document. Typing
-  // in that gap is dropped, and saving then writes the unchanged body. Wait
-  // until the editor actually shows the page text that was just saved above.
+  // Rewrite the full body deterministically: typeIntoEditor clears the editor
+  // first, so include the previous text to keep it in the saved revision.
+  await typeIntoEditor(`# Handbook\n\nChild page body.\n\n${marker}\n`)
   await acde.waitFor(
     {
       kind: 'eval',
       app: 'crowi',
       code: `(() => {
         const editor = document.querySelector('.cm-content')
-        if (!editor) return false
-        const text = editor.innerText || editor.textContent || ''
-        return document.readyState === 'complete' &&
-          !/読み込み中|Loading/.test(document.body.innerText) &&
-          text.includes('Child page body.')
-      })()`,
-    },
-    180_000,
-  )
-  await app.locator('.cm-content').first().click()
-  await app.keyboard.press('Control+End')
-  await app.keyboard.type(`\n${marker}\n`)
-  await acde.waitFor(
-    {
-      kind: 'eval',
-      app: 'crowi',
-      code: `(() => {
-        const editor = document.querySelector('.cm-content')
-        return Boolean(editor && (editor.innerText || '').includes(${JSON.stringify(marker)}))
+        const normalize = (value) => (value || '').replace(/\\s+/g, ' ')
+        return Boolean(editor && normalize(editor.innerText).includes(${JSON.stringify(marker)}))
       })()`,
     },
     60_000,
