@@ -15,8 +15,10 @@ import { createServer as createHttpServer, request as httpRequest, type Incoming
 import { connect as netConnect } from 'node:net'
 import { spawn, type ChildProcess } from 'node:child_process'
 import {
+  accessSync,
   appendFileSync,
   chmodSync,
+  constants,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -401,7 +403,7 @@ function restartChild(name: 'api' | 'web'): Promise<void> {
 function startRedis(port: number): ChildProcess {
   const dir = join(RUNTIME, 'redis')
   const server = join(dir, 'redis-server')
-  const loader = join(dir, 'ld-musl-x86_64.so.1')
+  let loader = join(dir, 'ld-musl-x86_64.so.1')
   const dataDir = join(DATA, 'redis')
   mkdirSync(dataDir, { recursive: true })
   try {
@@ -409,6 +411,23 @@ function startRedis(port: number): ChildProcess {
     chmodSync(loader, 0o755)
   } catch {
     // Windows: executable bits do not exist; the package is built on Linux.
+    // Installed package: the folder is read-only, see below.
+  }
+  if (process.platform !== 'win32') {
+    try {
+      accessSync(loader, constants.X_OK)
+    } catch {
+      // The installed package folder is read-only and its files carry no executable bit, so the chmod above
+      // cannot help. Run a copy of the loader from the writable app data directory (as with bun); the loader
+      // only reads redis-server, which stays in the package.
+      const copy = join(DATA, 'bin', 'redis', 'ld-musl-x86_64.so.1')
+      if (!existsSync(copy) || statSync(copy).size !== statSync(loader).size) {
+        mkdirSync(dirname(copy), { recursive: true })
+        copyFileSync(loader, copy)
+      }
+      chmodSync(copy, 0o755)
+      loader = copy
+    }
   }
   const child = spawn(
     loader,
